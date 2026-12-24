@@ -1,0 +1,60 @@
+#!/data/data/com.termux/files/usr/bin/sh
+set -eu
+umask 077
+cd "$HOME/minecraft-afk"
+unset DEBUG NODE_DEBUG
+session(){ tmux -L mcafk -f /dev/null "$@"; }
+running(){ session has-session -t '=farm' 2>/dev/null; }
+stop(){
+ if running; then
+   for i in $(seq 1 150); do
+     running || return 0
+     if [ -f private/status ]; then break; fi
+     sleep .1
+   done
+   session send-keys -t farm C-c
+   for i in $(seq 1 200); do running || return 0; sleep .1; done
+   echo "Still shutting down. Check mcafk logs"; exit 1
+ fi
+}
+case ${1:-help} in
+start|camera|guard)
+ if running; then echo 'Already running'; exit 0; fi
+ flock -n private/lock node app.js check || { echo "Check login or another mcafk task in progress"; exit 1; }
+ rm -f private/status
+ if [ "$1" = guard ]; then
+  session new-session -d -s farm -c "$PWD" 'exec flock -n private/lock node app.js run guard'
+ elif [ "$1" = camera ]; then
+  session new-session -d -s farm -c "$PWD" 'exec flock -n private/lock node app.js run camera'
+ else
+  session new-session -d -s farm -c "$PWD" 'exec flock -n private/lock node app.js run'
+ fi
+ echo 'Started. Use mcafk status or mcafk attach.';;
+stop) stop; node alarm.js clear;;
+restart) stop; node alarm.js clear; exec "$0" start;;
+attach) exec tmux -L mcafk attach -t farm;;
+logs) touch private/client.log; if [ "${2:-}" = -f ]; then exec tail -n 60 -F private/client.log; fi; tail -n 60 private/client.log;;
+mobs)
+ if [ "${2:-}" = -f ]; then while :; do clear; "$0" mobs; sleep 5; done; fi
+ if running; then node app.js mobs running; else echo 'Client stopped'; fi;;
+status|nearby) if running; then node app.js "$1" running; else node app.js "$1" stopped; fi;;
+activity) node -e "for(const e of require('./activity')().view().events.reverse())console.log(new Date(e.at).toLocaleString(),e.text.replace(/[\x00-\x1f\x7f-\x9f]/g,''))";;
+webhook) exec bash hooks.sh "${2:-}";;
+map)
+ if ! running || [ ! -s private/map-url ]; then echo 'Map offline. Start mcafk first.'; exit 1; fi
+ termux-open-url "$(cat private/map-url)" || echo 'Try mcafk map-url in Termux';;
+map-url) if running && [ -s private/map-url ]; then cat private/map-url; echo; else echo 'Map offline'; fi;;
+dashboard) while :; do clear; "$0" status; sleep 5; done;;
+silence) node alarm.js silence;;
+alarm-test) node alarm.js test;;
+reauth)
+ if running; then echo 'Client running. Stop it before interactive reauthentication.'; exit 1; fi
+ flock -n private/lock node app.js reauth
+ exec "$0" start;;
+login|logout|setup|config|update)
+ if running; then echo 'Run mcafk stop first'; exit 1; fi
+ exec flock -n private/lock node app.js "$1";;
+help) echo 'mcafk setup | config | login | reauth | logout | camera | guard | start | stop | restart | status | activity | webhook set/remove | map | map-url | mobs [-f] | nearby | dashboard | silence | alarm-test | attach | logs [-f] | update | help
+Console accepts chat and /commands. Ctrl-B then D detaches. Ctrl-C stops.';;
+*) echo 'Unknown command. See mcafk help'; exit 1;;
+esac

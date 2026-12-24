@@ -1,0 +1,87 @@
+'use strict'
+const assert=require('node:assert/strict'),fs=require('fs'),os=require('os')
+const {zone,inside,authorization}=require('./zones'),{open}=require('./lookout')
+const dimension='minecraft:overworld'
+const p={name:'Alex',raw:'Alex',uuid:require('crypto').randomUUID(),x:2,y:64,z:2,dimension}
+const z=zone({name:'Bank',shape:'rectangle',color:'#88ff55',dimension,points:[[0,0],[5,5]],minY:60,maxY:70,enabled:true,restricted:true,notifyIn:true,notifyOut:true,allow:['Sam']})
+assert(inside(z,p)&&inside(z,{...p,y:70,x:0}))
+for(const diff of [{y:59},{dimension:'minecraft:the_end'},{x:6}])assert(!inside(z,{...p,...diff}))
+assert.equal(authorization(z,{...p,raw:'SAM'}),'Authorized')
+assert.equal(authorization(z,{...p,raw:'.Sam'}),'Unauthorized')
+const circle=zone({...z,shape:'circle',points:[[0,0],[3,4]]})
+assert(inside(circle,{...p,x:5,z:0})&&!inside(circle,{...p,x:5}))
+const poly=zone({...z,shape:'polygon',points:[[0,0],[6,0],[6,6],[3,3],[0,6]]})
+assert(inside(poly,p)&&!inside(poly,{...p,x:3,z:5}))
+assert.throws(()=>zone({...poly,points:[[0,0],[5,5],[0,5],[5,0]]}))
+// Test packet ordering independently from direct database calls.
+{
+ const monitor=open({file:':memory:'})
+ const cl=new (require('events').EventEmitter)()
+ const state={xyz:'0 64 0',status:'Connected',dimension}
+ const tick=require('./nearby')(cl,state,64,()=>{},monitor)
+ cl.emit('player_info',{data:[{uuid:p.uuid,player:{name:p.name}}]})
+ cl.emit('spawn_entity',{entityId:10,type:159,objectUUID:p.uuid,x:1,y:64,z:1})
+ cl.emit('player_remove',{players:[p.uuid]});tick()
+ assert.equal(monitor.dashboard().stats.detected,1)
+ cl.emit('entity_destroy',{entityIds:[10]})
+ assert.equal(monitor.query('events').rows[0].type,'visibility_lost')
+ cl.emit('systemChat',{formattedMessage:JSON.stringify({translate:'multiplayer.player.left',with:[{text:p.name}]})})
+ assert.deepEqual(monitor.query('events').rows.map(e=>e.type),['disconnect','enter'])
+ monitor.close()
+}
+const dir=fs.mkdtempSync(os.tmpdir()+'/lookout-'),file=dir+'/db'
+async function run(){
+ let t=Date.now(),calls=[]
+ const opt={file,now:()=>t,secret:()=> 'https://discord.com/api/webhooks/'+'1'.repeat(18)+'/'+'a'.repeat(40),
+ request:async(_,r)=>{calls.push(JSON.parse(r.body).embeds[0]);return calls.length===1?{status:429,headers:{get:()=>2}}:{ok:true}}}
+ let m=open(opt)
+ const q=(...a)=>m.query(...a),events=type=>q('events',{type}).rows,tracks=()=>q('movement',{seconds:300,dimension}).rows
+ const cfg=q('settings').cfg
+ assert.equal(cfg.days,7)
+ assert.throws(()=>q('configure',{...cfg,interval:0}))
+ q('configure',{...cfg,enabled:true})
+ const saved=q('save',z).zones[0]
+ m.observe([p,p],dimension);m.observe([p],dimension)
+ assert.equal(events('enter').length,1)
+ assert.equal(q('summary').stats.unauthorized,1)
+ await m.pump();await m.pump();assert.equal(calls.length,1)
+ t+=2000;await m.pump();await m.pump()
+ assert.equal(calls.find(c=>c.title.includes('Unauthorized')).color,0xe94b59)
+ m.observe([{...p,x:6}],dimension);await m.pump()
+ assert.equal(calls[3].color,0x41bd75)
+ assert.equal(tracks().length,1)
+ t+=3000;m.observe([p],dimension)
+ assert.equal(tracks().length,2)
+ m.observe([],dimension);m.flush();m.announced('Alex')
+ assert.equal(events('disconnect')[0].duration,5000)
+ assert.equal(events('visibility_lost').length,0)
+ m.observe([p],dimension)
+ assert.notEqual(tracks()[1].visit,tracks()[2].visit)
+ assert(q('alerts').rows.some(r=>r.state==='cooldown'))
+ assert(!JSON.stringify(q('alerts')).includes(opt.secret()))
+ m.closeVisit(p.uuid,'range_exit',{...p,x:99})
+ assert.equal(events('range_exit')[0].x,99)
+ assert.equal(q('events',{type:'enter',player:'ale'}).rows.length,2)
+ m.online({xyz:'1 2 3',dimension,status:'Connected',username:'Bot'})
+ m.offline();m.close();m=open(opt)
+ m.online({xyz:'1 2 3',dimension,status:'Connected',username:'Bot'})
+ assert.equal(events('bot_reconnect').length,1)
+ assert.equal(events('bot_disconnect').length,1)
+ assert.equal(tracks().length,3)
+ assert.equal(fs.statSync(file).mode&0o077,0)
+ assert.equal(q('save',{...saved,enabled:false}).stats.enabledZones,0)
+ q('delete',{id:saved.id})
+ t+=8*86400000;m.flush()
+ assert.equal(events().length,0)
+ const audit=new (require('node:sqlite').DatabaseSync)(file)
+ assert.equal(audit.prepare('select count(*) n from movement').get().n,0)
+ audit.close()
+ m.observe([p],dimension);q('clear',{confirm:'DELETE',target:'all'})
+ assert.equal(tracks().length+events().length,0)
+ m.close()
+ m=open({...opt,secret:()=>opt.secret()+'b'})
+ assert.equal(q('settings').cfg.enabled,false)
+ m.close()
+ console.log('PASS zones, detection, movement, retention, persistence, mock Discord')
+}
+run().finally(()=>fs.rmSync(dir,{recursive:true,force:true}))

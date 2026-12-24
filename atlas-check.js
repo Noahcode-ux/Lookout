@@ -1,0 +1,45 @@
+const fs=require('fs'),assert=require('assert/strict')
+async function check(){
+ const base=fs.readFileSync('private/map-url','utf8')
+ assert.equal((await fetch(new URL('/',base))).status,404)
+ const html=await (await fetch(base)).text()
+ assert(html.includes('Lookout'))
+ const data=await (await fetch(base+'live?v=')).json()
+ console.log(data.status,data.dimension,data.xyz,'tiles',data.tiles?.length,'errors',data.errors,'players',data.nearby?.length,'colors',new Set(data.tiles?.flatMap(t=>t[2])).size)
+ assert(data.tiles?.length>0)
+ assert(!data.errors)
+ const next=await (await fetch(base+'live?v='+data.version)).json()
+ console.log('terrain reused',!next.tiles)
+ const dom={},ctx=new Proxy({measureText:()=>({width:18}),createImageData:()=>({data:new Uint8ClampedArray(1024)})},{get:(o,k)=>o[k]||(()=>{})})
+ function el(){return {children:[],dataset:{},classList:{toggle(){}},getContext:()=>ctx,clientWidth:370,clientHeight:440,style:{},append(){},replaceChildren(){}}}
+ const document={body:el(),createTextNode:el,getElementById:id=>dom[id]??=el(),createElement:el}
+ require('vm').runInNewContext(html.split('<script>')[1].split('</script>')[0],{document,window:{},devicePixelRatio:2,fetch:async()=>({ok:true,json:async()=>data}),setTimeout:()=>{}})
+ await new Promise(r=>setTimeout(r,100))
+ console.log(dom.signal.textContent,dom.info.textContent)
+ assert(dom.signal.textContent.includes('LIVE'))
+ dom.more.onclick();dom.less.onclick();dom.home.onclick()
+ dom.mark.onclick()
+ const cv=dom.view
+ cv.setPointerCapture=()=>{}
+ for(const sign of [-1,1]){
+  cv.onpointerdown({clientX:100,clientY:100})
+  cv.onpointerup({offsetX:185+sign*50,offsetY:220+sign*50})
+ }
+ assert(dom.area.textContent.includes('Stand near X'))
+ console.log(dom.reference.textContent,dom.area.textContent)
+ dom.range.onclick()
+ dom.fit.onclick()
+ const initial=parseFloat(dom.scale.textContent)
+ cv.onpointerdown({pointerId:1,offsetX:50,offsetY:100})
+ cv.onpointerdown({pointerId:2,offsetX:250,offsetY:100})
+ cv.onpointermove({pointerId:2,offsetX:150,offsetY:100})
+ assert(parseFloat(dom.scale.textContent)<initial)
+ cv.onpointerup({pointerId:1});cv.onpointerup({pointerId:2})
+ dom.fit.onclick()
+ assert.equal(parseFloat(dom.scale.textContent),initial)
+ for(let i=0;i<20;i++)dom.less.onclick()
+ assert(parseFloat(dom.scale.textContent)<.2)
+ assert(!html.includes('floorY'))
+ console.log('PASS planner, ring, pinch zoom, Fit and zoom out')
+}
+check().catch(()=>{console.log('Map check incomplete');process.exitCode=1})

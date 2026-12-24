@@ -1,0 +1,311 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#101719"><title>Lookout • Java</title>
+<style>
+*{box-sizing:border-box}body{margin:auto;max-width:1260px;background:#101719;color:#eef5ed;font:15px system-ui;padding:clamp(12px,3vw,36px)}header,nav,section,.row{display:flex;align-items:center;justify-content:space-between;gap:9px}header{margin-bottom:22px}h1{font-size:24px;letter-spacing:-1px;margin:0}b{color:#bafa85}small,label{color:#a4b7b8;font-size:12px}#signal{font:600 12px monospace;color:#c4f991;border:1px solid #405b43;padding:7px 10px;border-radius:30px}main{display:grid;grid-template-columns:minmax(0,1fr) 298px;gap:16px}article,aside{border:1px solid #334144;background:#182224;border-radius:18px;overflow:hidden}nav,section{padding:13px 15px}#zone{font-weight:650;text-transform:capitalize}button{cursor:pointer;background:#283639;color:#edf6f6;min-width:41px;min-height:40px;border:1px solid #45575b;border-radius:11px;font:600 14px system-ui}button:active,.on{background:#bafa85;color:#122216}canvas{display:block;width:100%;height:clamp(340px,62dvh,740px);touch-action:none;cursor:grab}aside{padding:18px}h2{font-size:16px;margin:0 0 12px}hr{border:0;border-top:1px solid #344144;margin:19px 0}.meter{height:6px;border-radius:6px;background:#344144;margin:7px 0 14px;overflow:hidden}.meter div{height:100%;background:#ff897d}#food{background:#ffc878}.player{display:flex;width:100%;align-items:center;justify-content:space-between;margin:7px 0;padding:9px;overflow-wrap:anywhere}#coords,#scale{font:12px monospace}#info{color:#bcc9ca;font-size:13px;line-height:1.6}#who{font-size:19px;font-weight:700;margin:5px 0 18px}#hint{padding-top:13px;display:block;line-height:1.6}footer{margin-top:15px;color:#93a7a9;font-size:12px}
+@media(max-width:760px){main{display:block}aside{margin-top:12px}header{margin:4px 0 14px}canvas{height:49dvh}nav,section{padding:10px}#zone{font-size:13px}#coords{font-size:11px}}
+#planner,#feed{padding:15px;line-height:1.5}#area,#together{margin:9px 0;color:#c4f991}#feed{margin-top:16px}#timeline{margin-top:12px;max-height:280px;overflow:auto;font-size:14px}#timeline div{border-top:1px solid #334144;padding:10px 0;white-space:pre-wrap}#planner button{padding:0 12px}
+#walkbox{padding:12px 15px;background:#213032;border-block:1px solid #405052}#walkbox button{flex:1}#route{margin:10px 0 2px;font-size:14px;line-height:1.5}#go{background:#bafa85;color:#14211d}#halt{color:#ffb3a3;border-color:#a76c62}button:disabled{opacity:.42;cursor:default}
+[hidden]{display:none!important}#cams{display:flex;gap:6px;overflow:auto}#cams button{white-space:nowrap;margin-top:9px;color:#bafa85}nav{flex-wrap:wrap}nav .row{gap:5px}#fit{color:#bafa85}#cams{margin:0 12px}
+</style>
+<header><h1><b>◈</b> Lookout <small>JAVA / 26.3</small></h1><span id="signal">Connecting</span></header>
+<!-- lookout panels -->
+<main id="mapFrame"><article><nav><span id="zone">Loading world</span><div class="row"><button id="fit">Fit</button><button id="home">Center</button><button id="less" aria-label="Zoom out">−</button><button id="more" aria-label="Zoom in">+</button></div></nav>
+<canvas id="view"  aria-label="Map of Minecraft terrain and nearby players"></canvas>
+<section><span id="coords">Waiting for position</span><span id="scale"></span><button id="saveCam">Save view</button></section><div id="cams"></div><div id="walkbox"><div class="row"><button id="pick">Pick spot</button><button id="go" disabled>Go To</button><button id="halt" disabled>Stop</button></div><div id="route">Pick a destination to preview a one-time walk.</div><small>Go To moves your Java player. Use Stop to cancel.</small></div><div id="planner"><div class="row"><button id="mark">Mark spawn</button><button id="range">Range</button></div><div id="area"></div><small id="reference"></small><br><small>Ring shows the horizontal limit. Height and server visibility can reduce coverage.</small></div></article>
+<aside><label>YOUR ACCOUNT</label><div id="who">—</div>
+<div class="row">Health<span id="hpText"></span></div><div class="meter"><div id="hp"></div></div>
+<div class="row">Hunger<span id="foodText"></span></div><div class="meter"><div id="food"></div></div>
+<div id="info"></div><div id="protection" style="margin-top:10px;color:#c4f991"></div><hr><h2 id="count">Nearby players</h2><div id="people"></div><small id="hint">Markers may include server NPCs. Tap to follow a marker. Drag to pan. Center returns to you. Following moves only the map.</small></aside></main>
+<article id="feed"><label>PRIVATE • LAST 60 EVENTS</label><h2>Activity at a glance</h2><div id="together"></div><small>Pairs within five blocks for five seconds. Proximity alone does not establish conversation or trading.</small><div id="timeline"></div></article>
+<footer>● Green is you　 ● Gold is another player　 ▧ Grid is unloaded terrain</footer>
+<script>
+const $=id=>document.getElementById(id),cv=$('view'),g=cv.getContext('2d')
+let data={},tiles=[],zoom=6,cx=0,cz=0,focus='',drag=null,me,points=[],lastRoster=''
+let bank=[],key=''
+function visible(){return data.nearby||[]}
+function cameraList(){
+ $('cams').replaceChildren()
+ for(const [i,v] of bank.entries()){
+  const b=document.createElement('button')
+  b.textContent='CAM '+String(i+1).padStart(2,'0')+' · '+v.name
+  b.onclick=()=>{focus=null;cx=v.x;cz=v.z;zoom=clampZoom(v.zoom);fitMode=false;draw()}
+  $('cams').append(b)
+ }
+}
+function syncCamera(){
+ if(!me)return
+ const k='lookout.v1.'+data.username+'.'+data.dimension
+ if(k!==key){
+  key=k;bank=[]
+  try{bank=JSON.parse(localStorage.getItem(key)||'[]').slice(0,8)}catch{}
+  cameraList()
+ }
+ $('walkbox').hidden=!!data.camera
+}
+$('saveCam').onclick=()=>{
+ if(!me)return
+ const label=prompt('Name this view. Saving it will not move your character.','Spawn '+(bank.length+1))?.trim().slice(0,22)
+ if(!label)return
+ const next=bank.filter(p=>p.name!==label)
+ if(next.length>=8)return alert('Eight views saved. Reuse a name to update one.')
+ next.push({name:label,x:cx,z:cz,zoom})
+ try{localStorage.setItem(key,JSON.stringify(next));bank=next;cameraList()}
+ catch{alert('Browser storage unavailable')}
+}
+
+let corners=[],marking=false,showRange=true,areaDimension=''
+let choosing=false,walk={},busy=false,lastTap=0
+function showWalk(v){
+ walk=v||{}
+ const end=walk.path?.at(-1)
+ $('go').disabled=!walk.id||walk.moving||busy||choosing
+ $('pick').disabled=!!walk.moving||busy
+ $('pick').textContent=choosing?'Cancel pick':'Pick spot'
+ $('halt').disabled=!walk.moving&&!walk.id&&!busy
+ $('route').textContent=choosing?'Tap open ground. Drag to pan.':(end?
+  (walk.moving?'Walking to ':'Target ')+Math.floor(end.x)+' / '+end.y+' / '+Math.floor(end.z)+' • '+end.block.replaceAll('_',' ')+' • '+(walk.path.length-1)+' steps left':
+  walk.message||'Pick a destination to preview a one-time walk.')
+}
+async function sendWalk(body){
+ const seq=++lastTap
+ busy=true;showWalk(walk)
+ try{
+  const r=await fetch('walk',{method:'POST',headers:{'Content-Type':'application/json','X-Lookout':'walk'},body:JSON.stringify(body)})
+  if(!r.ok)throw Error()
+  const v=await r.json()
+  if(seq===lastTap){busy=false;showWalk(v);draw()}
+ }catch{
+  if(seq===lastTap){busy=false;showWalk({message:'No confirmation. Check live status or use mcafk stop.'})}
+ }
+}
+$('pick').onclick=()=>{marking=false;choosing=!choosing;focus=null;coverage();showWalk(walk)}
+$('halt').onclick=()=>{choosing=false;sendWalk({action:'stop'})}
+$('go').onclick=()=>{if(!walk.moving&&walk.id)sendWalk({action:'go',id:walk.id})}
+function drawWalk(X,Z){
+ if(!walk.path?.length||choosing)return
+ const end=walk.path.at(-1)
+ g.beginPath()
+ for(const p of walk.path)g.lineTo(X(p.x),Z(p.z))
+ g.strokeStyle='#122735';g.lineWidth=6;g.stroke()
+ g.strokeStyle='#fff383';g.lineWidth=3;g.stroke()
+ g.fillStyle='#fff383';g.fillRect(X(end.x)-6,Z(end.z)-6,12,12)
+ g.strokeStyle='#172632';g.lineWidth=2;g.strokeRect(X(end.x)-6,Z(end.z)-6,12,12)
+}
+
+function plan(){
+ const [a,b]=corners
+ if(!b)return null
+ const x=(a.x+b.x)/2,z=(a.z+b.z)/2
+ const radius=Math.hypot(a.x-b.x,a.z-b.z)/2
+ const current=me?Math.hypot(Math.max(Math.abs(me.x-a.x),Math.abs(me.x-b.x)),Math.max(Math.abs(me.z-a.z),Math.abs(me.z-b.z))):Infinity
+ return {x,z,radius,current}
+}
+function coverage(){
+ const p=plan(),r=data.radius||64
+ const spawn=data.spawn?.dimensionName===data.dimension?data.spawn.location:null
+ $('reference').textContent=spawn?'Server marker • X '+spawn.x+'  Y '+spawn.y+'  Z '+spawn.z:'No server marker in this dimension'
+ $('area').textContent=marking?(corners.length?'Tap the opposite corner.':'Tap the first corner of spawn.'):p?
+ 'Stand near X '+p.x.toFixed(1)+'  Z '+p.z.toFixed(1)+' at plaza level. Farthest corner: '+p.radius.toFixed(1)+' blocks from center, '+p.current.toFixed(1)+' from you. '+(p.radius>r?'One observer cannot cover all corners.':p.current>r?'Move closer to the center.':'Corners fit horizontally.'):'Mark two opposite corners to find a central standing spot.'
+ $('range').textContent=(showRange?'Hide':'Show')+' '+r+'m ring'
+ $('mark').textContent=marking?'Cancel':'Mark spawn'
+}
+$('mark').onclick=()=>{
+ choosing=false;showWalk(walk);marking=!marking;corners=[];areaDimension=data.dimension
+ if(marking){focus=null;fitMode=false}
+ coverage();draw()
+}
+$('range').onclick=()=>{showRange=!showRange;coverage();draw()}
+function overlays(X,Z){
+ if(!me)return
+ if(showRange){
+  g.strokeStyle='#c1ff99';g.lineWidth=1.5;g.beginPath();g.arc(X(me.x),Z(me.z),(data.radius||64)*zoom,0,Math.PI*2);g.stroke()
+ }
+ function pin(p,name){
+  const x=X(p.x),y=Z(p.z)
+  g.fillStyle='#80e1ff';g.fillRect(x-4,y-4,8,8)
+  g.font='bold 12px system-ui';g.textAlign='center';g.fillStyle='#0d1e26';g.fillRect(x-47,y+12,94,20);g.fillStyle='#a3ebff';g.fillText(name,x,y+26)
+ }
+ const marker=data.spawn
+ if(marker?.dimensionName===data.dimension&&marker.location)pin(marker.location,'Server marker')
+ if(corners.length===1)pin(corners[0],'Corner 1')
+ const p=plan()
+ if(p){
+  const [a,b]=corners
+  const rect=[X(a.x),Z(a.z),X(b.x)-X(a.x),Z(b.z)-Z(a.z)]
+  g.fillStyle='#7cdeff33';g.fillRect(...rect);g.strokeStyle='#8de7ff';g.strokeRect(...rect)
+  pin(p,'Best center')
+ }
+}
+let activityKey=''
+function timeline(a){
+ if(!a)return
+ $('together').textContent=a.pairs.join(' • ')||'No sustained pairs in view'
+ const key=JSON.stringify(a.events)
+ if(key===activityKey)return
+ activityKey=key
+ $('timeline').replaceChildren()
+ for(const e of a.events){
+  const entry=document.createElement('div')
+  entry.textContent=new Date(e.at).toLocaleTimeString()+'   '+e.text
+  $('timeline').append(entry)
+ }
+ if(!a.events.length)$('timeline').textContent='Waiting for players to enter view.'
+}
+
+function tile([x,z,rgb,h]){
+ const c=document.createElement('canvas');c.width=c.height=16
+ const ctx=c.getContext('2d'),im=ctx.createImageData(16,16)
+ rgb.forEach((v,n)=>{
+  let shade=1+Math.max(-.23,Math.min(.18,((h[n]-h[n-16])||0)*.08+((h[n]-h[n-1])||0)*.035))
+  im.data.set([(v>>16)*shade,((v>>8)&255)*shade,(v&255)*shade,v?255:0],4*n)
+ })
+ ctx.putImageData(im,0,0);return {x:x*16,z:z*16,c}
+}
+function draw(){
+ const w=cv.clientWidth,h=cv.clientHeight,r=Math.min(2,devicePixelRatio||1)
+ if(cv.width!==Math.round(w*r)||cv.height!==Math.round(h*r)){cv.width=Math.round(w*r);cv.height=Math.round(h*r)}
+ g.setTransform(r,0,0,r,0,0);g.fillStyle='#10191e';g.fillRect(0,0,w,h)
+ const X=x=>Math.round(w/2+(x-cx)*zoom),Z=z=>Math.round(h/2+(z-cz)*zoom)
+ g.fillStyle='#233339'
+ for(let x=X(0)%(16*zoom);x<w;x+=16*zoom)g.fillRect(x,0,1,h)
+ for(let y=Z(0)%(16*zoom);y<h;y+=16*zoom)g.fillRect(0,y,w,1)
+ g.imageSmoothingEnabled=false
+ if(tab!=='history'||chart?.dimension===data.dimension)for(const t of tiles)g.drawImage(t.c,X(t.x),Z(t.z),X(t.x+16)-X(t.x),Z(t.z+16)-Z(t.z))
+ drawZones(X,Z)
+ if(tab==='history')drawHistory(X,Z)
+ else {overlays(X,Z);drawWalk(X,Z)}
+ points=[]
+ g.font='bold 12px system-ui';g.textAlign='center'
+ if(me&&tab!=='history')for(const p of [...visible(),me]){
+  const x=X(p.x),y=Z(p.z),col=p===me?'#bafa85':'#ffc878'
+  g.fillStyle='#101719ee';g.beginPath();g.arc(x,y,10,0,7);g.fill()
+  g.fillStyle=col;g.beginPath();g.arc(x,y,6,0,7);g.fill()
+  const name=p===me?'You':p.name,l=g.measureText(name).width+16
+  g.fillStyle='#101719ed';g.fillRect(x-l/2,y-35,l,20);g.fillStyle=col;g.fillText(name,x,y-21)
+  points.push({x,y,name:p===me?'':p.name})
+ }
+ g.fillStyle='#101719e6';g.fillRect(w-47,12,35,44);g.fillStyle='white';g.fillText('▲',w-30,29);g.fillText('N',w-30,46)
+ $('scale').textContent=zoom.toFixed(2)+' px/block'
+}
+function follow(name){
+ fitMode=false
+ focus=name
+ const p=focus?data.nearby?.find(p=>p.name===focus):me
+ if(p){cx=p.x;cz=p.z}
+ draw()
+}
+const touches=new Map()
+let pinch=null,fitMode=true
+function clampZoom(n){return Math.max(.125,Math.min(32,n))}
+function fit(){
+ if(!tiles.length)return
+ const x=tiles.map(t=>t.x),z=tiles.map(t=>t.z)
+ const left=Math.min(...x),right=Math.max(...x)+16,top=Math.min(...z),bottom=Math.max(...z)+16
+ cx=(left+right)/2;cz=(top+bottom)/2
+ zoom=clampZoom(Math.min((cv.clientWidth-24)/(right-left),(cv.clientHeight-24)/(bottom-top)))
+ focus=null;fitMode=true
+}
+$('fit').onclick=()=>{fit();draw()}
+$('home').onclick=()=>{fitMode=false;follow('')}
+function changeZoom(scale){fitMode=false;zoom=clampZoom(zoom*scale);draw()}
+$('more').onclick=()=>changeZoom(1.5)
+$('less').onclick=()=>changeZoom(1/1.5)
+cv.onwheel=e=>{e.preventDefault();changeZoom(Math.exp(-.001*e.deltaY))}
+function pair(){
+ const [a,b]=touches.values()
+ return {x:(a.x+b.x-cv.clientWidth)/2,z:(a.y+b.y-cv.clientHeight)/2,d:Math.max(1,Math.hypot(a.x-b.x,a.y-b.y))}
+}
+cv.onpointerdown=e=>{
+ cv.setPointerCapture(e.pointerId)
+ touches.set(e.pointerId,{x:e.offsetX,y:e.offsetY})
+ if(touches.size>=2){
+  const p=pair();pinch={d:p.d,zoom,x:cx+p.x/zoom,z:cz+p.z/zoom}
+  drag=null;focus=null;fitMode=false;return
+ }
+ drag={x:e.clientX,y:e.clientY,cx,cz}
+}
+cv.onpointermove=e=>{
+ if(!touches.has(e.pointerId))return
+ touches.set(e.pointerId,{x:e.offsetX,y:e.offsetY})
+ if(pinch&&touches.size>=2){
+  const p=pair()
+  zoom=clampZoom(pinch.zoom*p.d/pinch.d)
+  cx=pinch.x-p.x/zoom;cz=pinch.z-p.z/zoom
+  draw();return
+ }
+ if(!drag)return
+ const a=e.clientX-drag.x,b=e.clientY-drag.y
+ if(Math.hypot(a,b)>4){fitMode=false;drag.moved=true;focus=null;cx=drag.cx-a/zoom;cz=drag.cz-b/zoom;draw()}
+}
+cv.onpointerup=e=>{
+ touches.delete(e.pointerId)
+ if(pinch){if(touches.size<2)pinch=null;drag=null;return}
+ if(drag&&!drag.moved&&sketch&&tab==='zones'){
+  drag=null;sketchPoint(cx+(e.offsetX-cv.clientWidth/2)/zoom,cz+(e.offsetY-cv.clientHeight/2)/zoom);return
+ }
+ if(drag&&!drag.moved&&choosing&&me&&tab==='live'){
+  choosing=false;drag=null
+  sendWalk({action:'preview',x:Math.floor(cx+(e.offsetX-cv.clientWidth/2)/zoom),z:Math.floor(cz+(e.offsetY-cv.clientHeight/2)/zoom)})
+  return
+ }
+ if(drag&&!drag.moved&&marking&&me){
+ corners.push({x:Math.round(cx+(e.offsetX-cv.clientWidth/2)/zoom),z:Math.round(cz+(e.offsetY-cv.clientHeight/2)/zoom)})
+ if(corners.length===2)marking=false
+ coverage();draw();drag=null;return
+ }
+ if(drag&&!drag.moved){const p=points.find(p=>Math.hypot(p.x-e.offsetX,p.y-e.offsetY)<20);if(p)follow(p.name)}drag=null}
+cv.onpointercancel=()=>{touches.clear();pinch=null;drag=null}
+window.onresize=()=>{if(fitMode)fit();draw()}
+async function poll(){
+ try{
+  if(document.hidden){setTimeout(poll,4000);return}
+  if(['settings','alerts','logs','history'].includes(tab)){
+   const v=await api('summary');updateSummary(v)
+   text('signal',tab==='history'?'HISTORY':'Latest statistics')
+   setTimeout(poll,5000);return
+  }
+  const response=await fetch('live?v='+encodeURIComponent(data.version||''),{cache:'no-store'})
+  if(!response.ok)throw Error()
+  const incoming=await response.json()
+  if(incoming.tiles){
+   const cache=new Map(tiles.map(t=>[(t.x/16)+','+(t.z/16),t]))
+   for(const t of incoming.tiles)cache.set(t[0]+','+t[1],tile(t))
+   tiles=(incoming.keys||[]).map(k=>cache.get(k)).filter(Boolean)
+   if(fitMode)fit()
+  }
+  data=incoming
+  updateSummary(data.lookout)
+  const [x,y,z]=(data.xyz||'').split(' ').map(Number)
+  me=data.status==='Connected'&&Number.isFinite(z)?{x,y,z}:null
+  if(!me){tiles=[];data.version='';data.nearby=[]}
+  syncCamera()
+  if(me&&areaDimension&&areaDimension!==data.dimension){corners=[];marking=false;areaDimension=''}
+  if(!busy&&!data.camera)showWalk(data.walk)
+  coverage();timeline(data.activity)
+  $('signal').textContent=me?'● LIVE  '+(data.ping!=null?data.ping+' ms':''):data.status
+  $('zone').textContent=(data.dimension||'Connecting').replace('minecraft:','').replaceAll('_',' ')
+  $('coords').textContent=me?'X '+x+'  Y '+y+'  Z '+z:'Waiting for position'
+  $('who').textContent=data.username||'—'
+  for(const [k,val] of [['hp',data.health],['food',data.hunger]]){
+   $(k).style.width=Math.min(100,(val||0)*5)+'%';$(k+'Text').textContent=val==null?'—':Math.round(val*10)/10+' / 20'
+  }
+  $('info').textContent=tiles.length+' chunks • '+(data.viewDistance??'…')+' server distance • '+(data.reconnects||0)+' reconnects'+(data.errors?' • '+data.errors+' unreadable':'')
+  $('protection').textContent=data.guard?'Guard • '+data.guard.state+' / '+data.guard.motion:''
+  const list=visible()
+  $('count').textContent='Nearby players · '+list.length
+  const roster=JSON.stringify([focus,list.length?Math.floor(Date.now()/1000):0,list.map(p=>[p.name,p.distance])])
+  if(roster!==lastRoster){
+   lastRoster=roster;$('people').replaceChildren()
+   for(const p of list){
+    const b=document.createElement('button');b.className='player'+(focus===p.name?' on':'')
+    b.textContent=p.name+' · '+p.distance+' blocks'+(summary.since?.[p.uuid]?' · '+duration(Date.now()-summary.since[p.uuid]):'');b.onclick=()=>follow(p.name);$('people').append(b)
+   }
+   if(!list.length)$('people').textContent='Nobody in tracking range.'
+  }
+  if(!$('mapFrame').hidden){if(focus!==null)follow(focus);else draw()}
+  syncCamera()
+ }catch{$('signal').textContent='Offline · last view';$('go').disabled=true;data.nearby=[];me=null;text('people','Live positions unavailable');text('count','Offline');draw()}
+ setTimeout(poll,document.hidden?6000:data.pending?150:1000)
+}
+/* lookout controls */
+poll()
+</script></html>
